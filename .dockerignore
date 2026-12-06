@@ -22,6 +22,9 @@ LOCAL_NOTES.md
 LOCAL_NOTES.*.md
 .env
 .env.*
+config/site.json
+**/site-config.json
+feedback.json
 
 # Host-only map binaries (optional volume or in-app upload)
 *.webp

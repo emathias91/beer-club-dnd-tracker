@@ -16,6 +16,12 @@ games/
 # ---- Secrets ----
 dm_notes.json
 dm_notes.json.tmp
+config/site.json
+**/site-config.json
+feedback.json
+
+# Keep example site config
+!config/site.example.json
 
 # ---- Local-only notes (do not push) ----
 LOCAL_NOTES.md
@@ -25,6 +31,8 @@ LOCAL_NOTES.*.md
 # ---- Agent / editor scratch (do not push) ----
 .hermes/
 .hermes-local/
+.cursor/
+.claude/
 
 # ---- Copyrighted material (WotC maps, sheet exports) ----
 *.webp

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Site ops</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="site-admin-body">
+    <div class="site-admin-wrap">
+        <header class="site-admin-header">
+            <p class="board-kicker">Host only</p>
+            <h1 class="board-title" style="font-size:1.6rem;">Site ops</h1>
+            <p class="board-sub">Feedback inbox and game overview. This URL is not linked in the app — change the path and phrase in site config.</p>
+        </header>
+
+        <section id="site-admin-login" class="site-admin-card">
+            <label class="entry-label" for="site-admin-phrase">Admin phrase
+                <input type="password" id="site-admin-phrase" autocomplete="current-password" placeholder="From site config">
+            </label>
+            <p id="site-admin-login-status" class="feedback-status" role="status"></p>
+            <button type="button" class="btn-dnd btn-dnd-primary" id="site-admin-unlock" style="width:100%;margin-top:10px;">
+                Unlock
+            </button>
+        </section>
+
+        <section id="site-admin-console" class="site-admin-console" hidden>
+            <div class="site-admin-toolbar">
+                <button type="button" class="btn-dnd" id="site-admin-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+                <button type="button" class="btn-dnd btn-dnd-danger" id="site-admin-clear-all"><i class="fa-solid fa-trash"></i> Clear all feedback</button>
+                <button type="button" class="btn-dnd" id="site-admin-logout">Lock</button>
+            </div>
+
+            <div class="site-admin-grid">
+                <div class="site-admin-card">
+                    <h2 class="site-admin-h2">Feedback <span id="feedback-count-badge" class="site-admin-badge">0</span></h2>
+                    <div id="feedback-list" class="site-admin-list"></div>
+                </div>
+                <div class="site-admin-card">
+                    <h2 class="site-admin-h2">Games</h2>
+                    <div id="games-list" class="site-admin-list"></div>
+                    <div id="game-detail" class="site-admin-detail" hidden></div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <script src="js/site-admin.js"></script>
+    <script src="js/feedback-widget.js"></script>
+</body>
+</html>

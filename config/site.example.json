@@ -1,0 +1,10 @@
+{
+  "adminPath": "site-ops",
+  "adminPhrase": "change-me-before-playtest",
+  "feedback": {
+    "maxLength": 800,
+    "maxPerHourPerIp": 10,
+    "maxStored": 500
+  },
+  "notes": "Copy to config/site.json (gitignored) and/or DATA_DIR/site-config.json. Change adminPath and adminPhrase. Open /{adminPath} — there is no in-app link."
+}

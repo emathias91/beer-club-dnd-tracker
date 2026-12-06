@@ -17,7 +17,9 @@ A **self-hosted campaign dashboard** for a home table:
 - PIN-gated DM notes kept out of the broadcast state.
 - No cloud accounts required for the POC.
 
-**Out of scope for this document and for current POC work:** SaaS, multi-tenant hosting, commercial packaging, marketplace/competitor positioning, and business/legal go-to-market. Revisit only if the project’s goals change explicitly.
+**Hosting intent (POC):** one primary instance a host can run at home **or** rent on a cloud box (e.g. Azure) — same Docker + `DATA_DIR` model. Small group (&lt;10 live clients) may reach it over the internet when the host exposes a port (or tunnel/HTTPS). DNS is optional (host’s choice). Not multi-tenant SaaS.
+
+**Out of scope for this document and for current POC work:** multi-tenant cloud product, accounts/billing, marketplace/competitor positioning, and business/legal go-to-market. Serverless rewrites (e.g. Cloudflare Workers as the app host) are out unless goals change — see OpsVault decision `brain/decisions/2026-12-06-beer-club-dnd-architecture.md`.
 
 ---
 
@@ -37,9 +39,9 @@ A **self-hosted campaign dashboard** for a home table:
 
 ## Current focus
 
-**Theme (next):** cheaper sync (F8), backup restore UI (F9), multi-game board polish / blank game factory.
+**Theme (next):** cheaper sync / poll (F8); spell-slot level-up helpers (leftover of P2 #11); broaden automated tests beyond store sync + backups; playtest host path (tunnel/Azure).
 
-**Theme (landed):** multi-device trust v1; F4 safer Import/Reset; **Game Board** landing with per-game table PIN + LMoP as a real game (blank D&D template for Reset).
+**Theme (landed):** multi-device trust v1; Game Board + table PIN; safer Import/Reset/Delete; F6 map-missing UX; F9 in-app backup/restore (incl. encrypted DM-notes backups); server-side DM admin gates (F10); `app.js` module split; party HP strip; mobile layout fixes; Proficiency Bonus + Max HP level-up suggestions; **playtest feedback bubble + hidden site-ops console (F11)**.
 
 Design summary lives in **this file** (below) and in History. Detailed local planning notes stay on each contributor’s machine (not in git).
 
@@ -64,18 +66,19 @@ Design summary lives in **this file** (below) and in History. Detailed local pla
 | F5 | Schema `version` on saves | **Done (v1)** | `schemaVersion: 2` in manifest |
 | F6 | Missing map / asset UX | **Done (v1)** | Overlay title/body distinguish "no map set" vs "map file failed to load" (DM vs player copy); corrupt-but-200 image also now surfaces an error |
 | F7 | localStorage vs server authority | **Done (v1)** | Server snapshot authoritative; local cache strips UI-only fields |
-| F8 | Full re-render / poll cost | **Backlog** | Cheaper sync when unchanged |
-| F9 | In-app restore from rolling backups | **Backlog** | Backups on disk; surface later |
-| F10 | DM-gated admin actions | **Partial (v1)** | Import/Reset DM-only via seats (F4); other admin still open |
+| F8 | Full re-render / poll cost | **Backlog** | ~3s poll + broad `renderAll()`; fine at table scale, still open |
+| F9 | In-app restore from rolling backups | **Done (v1)** | DM Backups panel; gzip split-layout snapshots on piece writes (15 min throttle); encrypted DM-notes backups |
+| F10 | DM-gated admin actions | **Done (v1)** | Import/Delete/Clone/Create via `POST /api/state/admin-replace`; Export package + Backups DM-seat gated |
+| F11 | Playtest feedback + hidden site admin | **Done (v1 basics)** | Corner feedback bubble on all main screens; sanitize + rate-limit; `config/site.json` (or `DATA_DIR/site-config.json`) phrase + path; `/api/site-admin/*`; HTML only at configured path (default `/site-ops`, **no in-app link**). Admin: read/clear feedback, list games + campaign/character summary. Tenant-ready shape later — not multi-tenant yet. |
 
 Update this table when focus changes.
 
 ### Completed summary (v1 multi-device + DM sheet UX)
 
-- **Server/store:** versioned multi-file campaign store; one-time migrate from `campaign_state.json`; seats/sessions; claim; helper offers; DM force; prep lock.
-- **Client:** entry gate → claim → main app; piecewise saves (holder character + shared map/combat/meta); poll `/api/snapshot`; Accept/Deny / DM reload notices; sync chrome.
+- **Server/store:** versioned multi-file campaign store; one-time migrate from `campaign_state.json`; seats/sessions; claim; helper offers; DM force; prep lock; backup snapshots; `lastSavedBy`.
+- **Client:** entry gate → claim → main app; piecewise saves (holder character + shared map/combat/meta); poll `/api/snapshot`; Accept/Deny / DM reload notices; sync chrome; ES modules under `js/`.
 - **DM Characters flow:** pick tab → **Lock This Sheet** → **Edit Character Specs** → save → **Unlock**; status line shows working-on / locked without early word-wrap.
-- **Not done yet:** map symlink/asset message (F6), cheaper poll (F8), full in-app backup restore (F9), remaining admin gates.
+- **Still open:** cheaper poll (F8); spell-slot automation; broader automated tests (seats, DM notes crypto, client).
 
 ---
 
@@ -149,9 +152,12 @@ Residual risk: full `POST /api/state` still exists for import/compat paths; pref
 
 ### Explicitly deferred (not current POC goals)
 
-- Multi-tenant cloud hosting, accounts/billing, public internet exposure as a default.  
+- Multi-tenant cloud hosting, accounts/billing, “public internet as a product.”  
+- Rewriting the app for serverless (Workers/Pages) as the primary runtime.  
 - Full VTT (maps with fog, tokens combat grid, etc.) competitor scope.  
-- Bundling copyrighted adventure maps or official branding in the repo.
+- Bundling copyrighted adventure maps or official branding in the repo.  
+
+**Near-term direction (not a stack change):** make install/playtest easier (Docker portability home↔Azure, short host docs, optional tunnel/HTTPS); smooth table feel (F8); optional read-only observer seat later. Architecture decision locked 2026-12-06 in OpsVault.
 
 ---
 
@@ -211,6 +217,10 @@ Recognize without devtools: **Live**, **Saving…**, **Conflict — reload**, **
 | `js/campaigns.js` | Campaign settings, CRUD, selector |
 | `js/characters.js` | Character sheet, equipment, skills, rests, coins (largest module) |
 | `js/importExport.js` | JSON import/export, reset, admin-tools chrome |
+| `js/feedback-widget.js` | Corner feedback bubble (non-module IIFE; loaded on `index.html` + site-admin) |
+| `js/site-admin.js` | Hidden site-ops console client |
+
+Also: `lib/site-config.js`, `lib/feedback.js`, `lib/site-admin.js`; `config/site.example.json`; `site-admin.html` (served only at configured admin path).
 
 **Circular imports are expected and safe** in this graph — several modules import back from `app.js` or from a sibling module (e.g. `js/sync.js` ↔ `js/combat.js`, `js/map.js` ↔ `js/campaigns.js`). Every circular edge is documented with a comment at its import site explaining why it's safe (the imported binding is only ever referenced inside a function body, never at module-evaluation time) — read that comment before "fixing" what looks like a cycle.
 
@@ -219,6 +229,27 @@ Recognize without devtools: **Live**, **Saving…**, **Conflict — reload**, **
 ## History
 
 Newest first. Record shared, meaningful changes (behavior, repo process, fixes). Skip pure personal env details.
+
+### 2026-12-06 / Playtest feedback + hidden site admin (F11 basics)
+
+- Corner **Feedback** bubble on the main app (all screens) and site-ops page; `POST /api/feedback` sanitizes (whitespace, tags, SQL-ish tokens), length-caps, rate-limits per IP hash; stores under `DATA_DIR/feedback.json`.
+- Host config: `config/site.example.json` → copy to gitignored `config/site.json` and/or `DATA_DIR/site-config.json`. Fields: `adminPath`, `adminPhrase`, feedback limits. Env overrides: `SITE_ADMIN_PATH`, `SITE_ADMIN_PHRASE`, `SITE_CONFIG_PATH`.
+- Hidden console at `/{adminPath}` (default `/site-ops`) — **no nav link**. Unlock with phrase → read/clear feedback, list all games, open campaign/character summary (no PIN hashes / DM notes).
+- Tests: `test/feedback-site-admin.test.js`. `npm test` → 25 pass.
+
+### 2026-12-03 / Privacy + save hardening (five fixes)
+
+1. **Equipment transfer** — new `POST /api/characters/:campaignId/:charId/transfer-equipment` moves inventory only (seat/revision/lock checked). Client no longer uses full-state POST for transfers. `writeSplitFromState` also preserves omitted `playerNotes` / `playerPassphrase` so any remaining player full-state save cannot blank other sheets’ private fields.
+2. **Seat tokens** — snapshots and conflict payloads expose `publicClaim` (`label`, times, `isMine`) and never `sessionId`. Client seat-taken check uses `isMine`.
+3. **Overlapping saves** — `smartSaveToServer` queues a follow-up when a save is in flight, skips unchanged pieces via fingerprints, and combat 409 reloads instead of retrying a stale tracker payload.
+4. **Static allowlist** — only `index.html`, `app.js`, `data.js`, `seat-entry.js`, `style.css`, `/js/*.js`, and image `/maps/*` are served.
+5. **HTML escape** — weapon/spell (and ability card) campaign fields go through `escapeHtml` before `innerHTML`.
+
+Tests: `test/store.privacy-transfer.test.js` (+ backup listNewest timing flake fix). `npm test` → 20 pass.
+
+### 2026-12-02 / Status sync (docs only)
+
+Brought the **Current focus** / feature tracker in this file back in line with landed History: marked **F9** and **F10** Done (v1); next theme is F8 + spell-slot helpers + broader tests. No code changes. Collaborator clone on Jarvis is on `main` @ `02cc1c7` (same tip as `origin/main`); `npm test` → 16 pass.
 
 ### 2026-09-14 / Level-up automation for Proficiency Bonus + Max HP (P2 #11, partial)
 

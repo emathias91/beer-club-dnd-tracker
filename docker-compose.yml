@@ -19,11 +19,17 @@ services:
     environment:
       PORT: "8080"
       DATA_DIR: /app/data
+      # Optional: override phrase/path without a file
+      # SITE_ADMIN_PHRASE: "your-phrase"
+      # SITE_ADMIN_PATH: "site-ops"
     volumes:
       # --- Local Jarvis campaign data (has LMoP characters) ---
       - ./data-local:/app/data
       # --- Portable alternative (empty until you seed it): ---
       # - dnd-data:/app/data
+      # Host site-ops phrase/path (gitignored). Preferred over baking secrets into the image.
+      # Also accepted as ./data-local/site-config.json (same JSON shape).
+      - ./config/site.json:/app/config/site.json:ro
       # Optional host map files (read-only). Create the folder first.
       - ./maps:/app/maps:ro
     healthcheck:

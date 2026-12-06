@@ -9,8 +9,9 @@ RUN apk add --no-cache wget
 COPY package.json ./
 COPY server.js ./
 COPY lib ./lib
-COPY index.html style.css app.js data.js seat-entry.js ./
+COPY index.html style.css app.js data.js seat-entry.js site-admin.html ./
 COPY js ./js
+COPY config ./config
 COPY maps ./maps
 
 # Runtime dirs (DATA_DIR mounted over /app/data in compose)

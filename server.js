@@ -5,6 +5,9 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const store = require('./lib/store');
 const board = require('./lib/board');
+const siteConfig = require('./lib/site-config');
+const feedback = require('./lib/feedback');
+const siteAdmin = require('./lib/site-admin');
 
 const PORT = Number(process.env.PORT) || 8080;
 const ROOT = __dirname;
@@ -358,6 +361,21 @@ try {
     console.error('[boot] board/migrate failed:', e);
 }
 
+try {
+    const sc = siteConfig.getConfig();
+    console.log(
+        '[boot] site-ops config:',
+        sc._source || '(defaults only)',
+        '| path=/'+ sc.adminPath,
+        '| phraseConfigured=' + siteConfig.adminConfigured()
+    );
+    if (!siteConfig.adminConfigured()) {
+        console.warn('[boot] site-ops unlock will fail until adminPhrase is set in config/site.json, DATA_DIR/site-config.json, or SITE_ADMIN_PHRASE');
+    }
+} catch (e) {
+    console.error('[boot] site-config load failed:', e);
+}
+
 const server = http.createServer(async (req, res) => {
     console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
     const urlPath = req.url.split('?')[0];
@@ -453,6 +471,78 @@ const server = http.createServer(async (req, res) => {
             });
         }
 
+        /* ---------- Playtest feedback (public, rate-limited) ---------- */
+        if (urlPath === '/api/feedback' && req.method === 'POST') {
+            const ip = req.socket.remoteAddress || 'unknown';
+            let raw;
+            try {
+                raw = await readBody(req, 8 * 1024);
+            } catch (e) {
+                return json(res, e.status || 500, { error: e.message || 'Body too large' });
+            }
+            let p;
+            try { p = JSON.parse(raw || '{}'); } catch (e) {
+                return json(res, 400, { error: 'Invalid JSON' });
+            }
+            const result = feedback.submitFeedback({
+                message: p.message,
+                contact: p.contact,
+                page: p.page,
+                gameId: p.gameId,
+                ip,
+                userAgent: req.headers['user-agent']
+            });
+            return json(res, result.status, result);
+        }
+
+        /* ---------- Hidden site admin (no in-app link) ---------- */
+        if (urlPath === '/api/site-admin/unlock' && req.method === 'POST') {
+            const ip = req.socket.remoteAddress || 'unknown';
+            const raw = await readBody(req, 4 * 1024);
+            let p; try { p = JSON.parse(raw || '{}'); } catch (e) {
+                return json(res, 400, { error: 'Invalid JSON' });
+            }
+            const unlocked = siteAdmin.unlock(p.phrase, ip);
+            return json(res, unlocked.status, unlocked);
+        }
+        if (urlPath.startsWith('/api/site-admin')) {
+            const token = req.headers['x-site-admin-token'] || '';
+            if (!siteAdmin.resolveToken(token)) {
+                return json(res, 401, { error: 'Site admin session required', code: 'site_admin_auth' });
+            }
+            if (urlPath === '/api/site-admin/logout' && req.method === 'POST') {
+                siteAdmin.revokeToken(token);
+                return json(res, 200, { ok: true });
+            }
+            if (urlPath === '/api/site-admin/feedback' && req.method === 'GET') {
+                return json(res, 200, feedback.listFeedback());
+            }
+            if (urlPath === '/api/site-admin/feedback/clear' && req.method === 'POST') {
+                const raw = await readBody(req, 4 * 1024);
+                let p; try { p = JSON.parse(raw || '{}'); } catch (e) {
+                    return json(res, 400, { error: 'Invalid JSON' });
+                }
+                const result = feedback.clearFeedback({ id: p.id || null });
+                return json(res, result.status, result);
+            }
+            if (urlPath === '/api/site-admin/games' && req.method === 'GET') {
+                return json(res, 200, siteAdmin.listGamesAdmin());
+            }
+            {
+                const params = match(urlPath, '/api/site-admin/games/:gameId');
+                if (params && req.method === 'GET') {
+                    const result = siteAdmin.gameSummary(params.gameId);
+                    return json(res, result.status, result);
+                }
+            }
+            return json(res, 404, { error: 'Unknown site-admin route' });
+        }
+
+        /* Hidden admin HTML — path from config (default /site-ops); not linked in UI */
+        if (req.method === 'GET' && siteConfig.isAdminHtmlPath(urlPath)) {
+            return serveSiteAdminHtml(res);
+        }
+
         /* Map file existence check (table token) */
         if (urlPath === '/api/maps/check' && req.method === 'GET') {
             const access = board.resolveAccessToken(gameAccessToken(req, null));
@@ -532,7 +622,11 @@ const server = http.createServer(async (req, res) => {
         }
 
         /* ---------- Table APIs require game unlock token ---------- */
-        const isTableApi = urlPath.startsWith('/api/') && !urlPath.startsWith('/api/board');
+        const isTableApi = urlPath.startsWith('/api/')
+            && !urlPath.startsWith('/api/board')
+            && urlPath !== '/api/feedback'
+            && !urlPath.startsWith('/api/site-admin')
+            && urlPath !== '/api/health';
         if (isTableApi) {
             const access = board.resolveAccessToken(gameAccessToken(req, null));
             if (!access) {
@@ -777,6 +871,22 @@ async function handleTableApi(req, res, urlPath, access) {
                 return json(res, 401, { error: 'DM authorization required' });
             }
             const result = store.setDmEditLock(params.campaignId, params.charId, false);
+            return json(res, result.status, result);
+        }
+
+        params = match(urlPath, '/api/characters/:campaignId/:charId/transfer-equipment');
+        if (params && req.method === 'POST') {
+            const raw = await readBody(req, 1 * 1024 * 1024);
+            let p; try { p = JSON.parse(raw || '{}'); } catch (e) { return json(res, 400, { error: 'Invalid JSON' }); }
+            const result = store.transferEquipment(params.campaignId, {
+                fromCharId: params.charId,
+                toCharId: p.toCharId,
+                itemKey: p.itemKey,
+                quantity: p.quantity,
+                fromBaseRevision: p.fromBaseRevision,
+                toBaseRevision: p.toBaseRevision,
+                sessionToken: sessionToken(req, p)
+            });
             return json(res, result.status, result);
         }
 
@@ -1037,6 +1147,45 @@ function nowIsoSafe() {
     return new Date().toISOString();
 }
 
+function serveSiteAdminHtml(res) {
+    const filePath = path.join(ROOT, 'site-admin.html');
+    fs.readFile(filePath, (error, content) => {
+        if (error) {
+            res.writeHead(404, { 'Content-Type': 'text/plain' });
+            res.end('Site admin page missing');
+            return;
+        }
+        res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store'
+        });
+        res.end(content);
+    });
+}
+
+/** Public browser assets only — never serve the whole repo tree. */
+const PUBLIC_ROOT_FILES = new Set([
+    'index.html',
+    'app.js',
+    'data.js',
+    'seat-entry.js',
+    'style.css'
+]);
+// site-admin.html is served only via configured adminPath — not as a public root file.
+const MAP_IMAGE_EXTS = new Set(['.webp', '.png', '.jpg', '.jpeg', '.gif', '.svg']);
+
+function isPublicStaticPath(relPosix) {
+    const cleaned = String(relPosix || '').replace(/^\/+/, '');
+    if (!cleaned || cleaned === 'index.html') return true;
+    if (PUBLIC_ROOT_FILES.has(cleaned)) return true;
+    if (cleaned === 'js' || cleaned.startsWith('js/')) {
+        const rest = cleaned === 'js' ? '' : cleaned.slice(3);
+        if (!rest || rest.includes('..') || rest.includes('/')) return false;
+        return rest.endsWith('.js');
+    }
+    return false;
+}
+
 async function serveStatic(req, res, urlPath) {
         let decoded;
         try {
@@ -1047,24 +1196,34 @@ async function serveStatic(req, res, urlPath) {
             return;
         }
 
-        // Portable maps: /maps/<file> from DATA_DIR/maps (then ROOT/maps)
-        if (decoded === '/maps' || decoded.startsWith('/maps/')) {
-            const mapFile = resolveMapFile(decoded === '/maps' ? '/maps/' : decoded);
+        const normalized = path.posix.normalize('/' + String(decoded).replace(/^\/+/, ''));
+
+        // Portable maps: /maps/<file> from DATA_DIR/maps (then ROOT/maps) — images only
+        if (normalized === '/maps' || normalized.startsWith('/maps/')) {
+            const mapFile = resolveMapFile(normalized === '/maps' ? '/maps/' : normalized);
             if (!mapFile) {
                 res.writeHead(400, { 'Content-Type': 'text/plain' });
                 res.end('Bad map path');
                 return;
             }
+            const ext = path.extname(mapFile).toLowerCase();
+            if (!MAP_IMAGE_EXTS.has(ext)) {
+                res.writeHead(403, { 'Content-Type': 'text/plain' });
+                res.end('Only image map files are allowed.');
+                return;
+            }
             const tryPaths = [
                 mapFile,
-                path.join(ROOT, 'maps', path.basename(mapFile)),
-                path.join(ROOT, path.basename(mapFile)) // legacy host symlink / file at project root
+                path.join(ROOT, 'maps', path.basename(mapFile))
             ];
+            const legacyRoot = path.join(ROOT, path.basename(mapFile));
+            if (MAP_IMAGE_EXTS.has(path.extname(legacyRoot).toLowerCase())) {
+                tryPaths.push(legacyRoot);
+            }
             for (const p of tryPaths) {
                 try {
                     if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-                        const ext = path.extname(p).toLowerCase();
-                        const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+                        const contentType = MIME_TYPES[path.extname(p).toLowerCase()] || 'application/octet-stream';
                         const content = fs.readFileSync(p);
                         res.writeHead(200, {
                             'Content-Type': contentType,
@@ -1080,58 +1239,20 @@ async function serveStatic(req, res, urlPath) {
             return;
         }
 
-        let filePath = path.resolve(ROOT, '.' + path.posix.normalize('/' + decoded));
+        let rel = normalized === '/' ? 'index.html' : normalized.replace(/^\//, '');
+        if (rel.endsWith('/')) rel += 'index.html';
+
+        if (!isPublicStaticPath(rel)) {
+            res.writeHead(403, { 'Content-Type': 'text/html' });
+            res.end('<h1>403 Forbidden</h1><p>Not a public asset.</p>', 'utf-8');
+            return;
+        }
+
+        const filePath = path.resolve(ROOT, rel);
         if (filePath !== ROOT && !filePath.startsWith(ROOT + path.sep)) {
             res.writeHead(403, { 'Content-Type': 'text/html' });
             res.end('<h1>403 Forbidden</h1>', 'utf-8');
             return;
-        }
-
-        const base = path.basename(filePath);
-        if (base.startsWith('campaign_state.backup-')
-            || base.startsWith('campaign_state.pre-split')
-            || base === 'campaign_state.json.tmp'
-            || base === 'campaign_state.json'
-            || base === 'dm_notes.json'
-            || base === 'dm_notes.json.tmp'
-            || base === 'manifest.json'
-            || base === 'sessions.json'
-            || base === 'board.json'
-            || base === 'access.json'
-            || base.endsWith('.tmp')) {
-            res.writeHead(403, { 'Content-Type': 'text/html' });
-            res.end('<h1>403 Forbidden</h1>', 'utf-8');
-            return;
-        }
-
-        // Block data dir trees (legacy root or games/*) but allow maps via /maps/ above
-        const boardRoot = board.boardRoot();
-        if (filePath === boardRoot || filePath.startsWith(boardRoot + path.sep)) {
-            if (filePath.includes(path.sep + 'campaign' + path.sep)
-                || filePath.includes(path.sep + 'games' + path.sep)
-                || base === 'manifest.json'
-                || base === 'sessions.json'
-                || base === 'board.json'
-                || base === 'access.json') {
-                res.writeHead(403, { 'Content-Type': 'text/html' });
-                res.end('<h1>403 Forbidden</h1>', 'utf-8');
-                return;
-            }
-        }
-
-        try {
-            if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
-                filePath = path.join(filePath, 'index.html');
-            }
-        } catch (e) { /* fall through */ }
-
-        // If requesting a bare image name that lives only under maps/, redirect path
-        const extTry = path.extname(filePath).toLowerCase();
-        if (['.webp', '.png', '.jpg', '.jpeg', '.gif', '.svg'].includes(extTry) && !fs.existsSync(filePath)) {
-            const inMaps = path.join(mapsDir(), path.basename(filePath));
-            if (fs.existsSync(inMaps)) {
-                filePath = inMaps;
-            }
         }
 
         const extname = String(path.extname(filePath)).toLowerCase();
@@ -1147,7 +1268,7 @@ async function serveStatic(req, res, urlPath) {
                     res.end(`Server error: ${error.code}\n`);
                 }
             } else {
-                res.writeHead(200, { 'Content-Type': contentType });
+                res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
                 res.end(content, 'utf-8');
             }
         });

@@ -5,7 +5,8 @@ import { renderAll } from '../app.js';
 import { INITIAL_CHARACTER_DATA } from '../data.js';
 import { state, getActiveCampaign, getActiveCharacter, saveLocalUi } from './state.js';
 import {
-    sessionHeaders, setSyncStatus, saveState, saveStateToServer, IS_SERVER_MODE, loadState, logRoll
+    sessionHeaders, setSyncStatus, saveState, saveStateToServer, IS_SERVER_MODE, loadState, logRoll,
+    refreshAckedFingerprints
 } from './sync.js';
 import {
     escapeHtml, signed, updateCharacterHpColor, fitTextareaInScrollHost, bindTextareaScrollHosts
@@ -595,14 +596,85 @@ export function transferEquipmentItem(itemKey) {
 
     from.equipment = serializeEquipmentList(fromNext);
     renderEquipmentGrid(from.equipment);
-    // Both characters changed — full document save so receiver gets the items too
-    saveStateToServer().then(ok => {
-        if (!ok) {
-            setSyncStatus('Transfer save failed', 'err');
-            alert('Transfer applied locally but server save failed. Check sync status.');
-        } else {
-            setSyncStatus('Transferred', 'ok');
+
+    // Narrow server transfer — never full-state POST (that wiped other PCs' private fields).
+    if (!IS_SERVER_MODE) {
+        setSyncStatus('Transferred (local)', 'ok');
+        return;
+    }
+
+    const cid = active.id;
+    const fromRevKey = 'character:' + cid + ':' + state.activeCharacterId;
+    const toRevKey = 'character:' + cid + ':' + targetId;
+    const fromBaseRevision = state.revisions && state.revisions[fromRevKey];
+    const toBaseRevision = state.revisions && state.revisions[toRevKey];
+    if (typeof fromBaseRevision !== 'number' || typeof toBaseRevision !== 'number') {
+        setSyncStatus('Syncing…', 'warn');
+        loadState().then(() => {
+            alert('Could not transfer yet — revisions were still loading. Try again in a moment.');
+            setSyncStatus('Live', 'ok');
+        });
+        return;
+    }
+
+    setSyncStatus('Transferring…', 'warn');
+    fetch(
+        '/api/characters/' + encodeURIComponent(cid) + '/' +
+            encodeURIComponent(state.activeCharacterId) + '/transfer-equipment',
+        {
+            method: 'POST',
+            headers: sessionHeaders(),
+            body: JSON.stringify({
+                toCharId: targetId,
+                itemKey: item.key,
+                quantity: moveQty,
+                fromBaseRevision,
+                toBaseRevision
+            })
         }
+    ).then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+            setSyncStatus('Transfer conflict — reloading', 'err');
+            await loadState();
+            alert('Someone else saved one of those sheets first. Reloaded — try the transfer again.');
+            return;
+        }
+        if (res.status === 423) {
+            setSyncStatus('Locked by DM', 'warn');
+            await loadState();
+            alert((data && data.error) || 'That sheet is locked by the DM.');
+            return;
+        }
+        if (!res.ok) {
+            setSyncStatus('Transfer failed', 'err');
+            await loadState();
+            alert((data && data.error) || 'Transfer failed on the server.');
+            return;
+        }
+        if (data.from && typeof data.from.revision === 'number') {
+            state.revisions[fromRevKey] = data.from.revision;
+            if (active.characters[state.activeCharacterId]) {
+                active.characters[state.activeCharacterId].equipment = data.from.equipment;
+            }
+        }
+        if (data.to && typeof data.to.revision === 'number') {
+            state.revisions[toRevKey] = data.to.revision;
+            if (active.characters[targetId]) {
+                active.characters[targetId].equipment = data.to.equipment;
+            }
+        }
+        renderEquipmentGrid(
+            (active.characters[state.activeCharacterId] &&
+                active.characters[state.activeCharacterId].equipment) || ''
+        );
+        if (typeof refreshAckedFingerprints === 'function') refreshAckedFingerprints();
+        setSyncStatus('Transferred', 'ok');
+    }).catch(async (e) => {
+        console.error(e);
+        setSyncStatus('Offline', 'err');
+        await loadState();
+        alert('Network error during transfer. Reloaded from server.');
     });
 }
 
@@ -1048,11 +1120,11 @@ export function renderSelectedCharacter() {
         const card = document.createElement('div');
         card.className = 'ability-card';
         card.innerHTML = `
-            <span class="ability-name">${ab}</span>
+            <span class="ability-name">${escapeHtml(ab)}</span>
             <div class="ability-stats-row">
-                <span class="ability-score" title="${ab} score">${score}</span>
-                <span class="ability-mod" title="Click to roll ${ab} check!">${mod}</span>
-                <span class="ability-save ${isProf ? 'is-proficient' : ''}" title="Click to roll ${ab} saving throw!">${saveStr}</span>
+                <span class="ability-score" title="${escapeHtml(ab)} score">${escapeHtml(String(score))}</span>
+                <span class="ability-mod" title="Click to roll ${escapeHtml(ab)} check!">${escapeHtml(String(mod))}</span>
+                <span class="ability-save ${isProf ? 'is-proficient' : ''}" title="Click to roll ${escapeHtml(ab)} saving throw!">${escapeHtml(saveStr)}</span>
             </div>
         `;
 
@@ -1087,10 +1159,10 @@ export function renderSelectedCharacter() {
             const row = document.createElement('div');
             row.className = 'weapon-row';
             row.innerHTML = `
-                <span class="weapon-name" style="cursor: pointer; color: var(--border-gold);" title="Roll Attack!">${w.name}</span>
-                <span class="weapon-bonus" style="font-family: var(--font-heading); font-weight: 700; color: var(--border-gold); cursor: pointer;" title="Roll Attack!">${w.bonus}</span>
-                <span class="weapon-dmg" style="cursor: pointer; text-decoration: underline;" title="Roll Damage!">${w.damage}</span>
-                <span class="weapon-notes">${w.notes || ''}</span>
+                <span class="weapon-name" style="cursor: pointer; color: var(--border-gold);" title="Roll Attack!">${escapeHtml(w.name || '')}</span>
+                <span class="weapon-bonus" style="font-family: var(--font-heading); font-weight: 700; color: var(--border-gold); cursor: pointer;" title="Roll Attack!">${escapeHtml(w.bonus || '')}</span>
+                <span class="weapon-dmg" style="cursor: pointer; text-decoration: underline;" title="Roll Damage!">${escapeHtml(w.damage || '')}</span>
+                <span class="weapon-notes">${escapeHtml(w.notes || '')}</span>
             `;
 
             const rollAttack = () => {
@@ -1164,10 +1236,10 @@ export function renderSelectedCharacter() {
             const timeRange = `${s.castingTime || 'Action'} / ${s.range || 'Self'}`;
 
             row.innerHTML = `
-                <span class="spell-name" style="cursor: pointer; color: var(--border-gold);" title="Roll Spell!">${s.name}</span>
-                <span class="spell-level" style="font-size: 0.8rem;">${levelLabel}</span>
-                <span class="spell-meta">${timeRange}</span>
-                <span class="spell-notes">${s.notes || ''}</span>
+                <span class="spell-name" style="cursor: pointer; color: var(--border-gold);" title="Roll Spell!">${escapeHtml(s.name || '')}</span>
+                <span class="spell-level" style="font-size: 0.8rem;">${escapeHtml(levelLabel)}</span>
+                <span class="spell-meta">${escapeHtml(timeRange)}</span>
+                <span class="spell-notes">${escapeHtml(s.notes || '')}</span>
             `;
 
             row.querySelector('.spell-name').addEventListener('click', () => {

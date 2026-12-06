@@ -42,6 +42,67 @@ export function sessionHeaders() {
     return { 'Content-Type': 'application/json' };
 }
 
+/** Last-acked piece payloads — skip unchanged PUTs; survive overlapping edits. */
+const _ackedFingerprints = Object.create(null);
+
+function fingerprint(value) {
+    try {
+        return JSON.stringify(value);
+    } catch (e) {
+        return String(Math.random());
+    }
+}
+
+function characterPayload(char) {
+    return char || {};
+}
+
+function mapPayload(camp) {
+    return {
+        mapMarkers: (camp && camp.mapMarkers) || [],
+        partyPosition: camp && camp.partyPosition
+    };
+}
+
+function metaPayload(camp) {
+    return {
+        id: camp && camp.id,
+        name: camp && camp.name,
+        mapImage: camp && camp.mapImage,
+        sessionLogs: (camp && camp.sessionLogs) || []
+    };
+}
+
+function combatPayload() {
+    return {
+        combatants: state.combatants,
+        activeCombatantIndex: state.activeCombatantIndex,
+        combatRound: state.combatRound,
+        rollHistory: state.rollHistory
+    };
+}
+
+function pieceChanged(revKey, payload) {
+    return _ackedFingerprints[revKey] !== fingerprint(payload);
+}
+
+function ackPiece(revKey, payload) {
+    _ackedFingerprints[revKey] = fingerprint(payload);
+}
+
+/** After a successful snapshot/load, treat current server truth as acknowledged. */
+export function refreshAckedFingerprints() {
+    const camp = getActiveCampaign();
+    if (!camp) return;
+    const cid = camp.id;
+    Object.keys(camp.characters || {}).forEach(charId => {
+        ackPiece('character:' + cid + ':' + charId, characterPayload(camp.characters[charId]));
+    });
+    ackPiece('map:' + cid, mapPayload(camp));
+    ackPiece('meta:' + cid, metaPayload(camp));
+    ackPiece('combat:' + cid, combatPayload());
+}
+
 // Load state from server or localStorage fallback
 export function applyServerSnapshot(fetchedState) {
     const keepChar = state.activeCharacterId;
@@ -120,6 +181,7 @@ export function applyServerSnapshot(fetchedState) {
     // Seat only sets the default tab at boot (applySeatFocus). Players may view other sheets
     // without losing their seat; poll must not yank the tab back.
     checkSeatClaimStillMine();
+    refreshAckedFingerprints();
 }
 
 /** Ethan #3: if snapshot claims show another session holds our PC, kick to entry. */
@@ -128,15 +190,17 @@ export function checkSeatClaimStillMine() {
     const seat = SeatSession.get();
     if (!seat || seat.role !== 'player' || !seat.characterId || !seat.sessionToken) return;
     const claim = state.claims && state.claims[seat.characterId];
-    if (!claim || !claim.sessionId) return; // expired / free — heartbeat will handle
-    if (claim.sessionId !== seat.sessionToken) {
-        if (typeof window.handleSeatTaken === 'function') {
-            window.handleSeatTaken(
-                'Your seat was taken by another device' +
-                    (claim.label ? ' (' + claim.label + ')' : '') +
-                    '. You are no longer logged in on this seat.'
-            );
-        }
+    if (!claim) return; // expired / free — heartbeat will handle
+    // Snapshots expose publicClaim { isMine } — never the raw session token.
+    const takenByOther = (claim.isMine === false)
+        || (claim.sessionId && claim.sessionId !== seat.sessionToken);
+    if (!takenByOther) return;
+    if (typeof window.handleSeatTaken === 'function') {
+        window.handleSeatTaken(
+            'Your seat was taken by another device' +
+                (claim.label ? ' (' + claim.label + ')' : '') +
+                '. You are no longer logged in on this seat.'
+        );
     }
 }
 
@@ -283,6 +347,7 @@ export function saveState() {
 
 let _saveTimer = null;
 let _saveInFlight = false;
+let _saveQueuedAgain = false;
 export function queueSmartSave() {
     if (_saveTimer) clearTimeout(_saveTimer);
     _saveTimer = setTimeout(() => { smartSaveToServer(); }, 200);
@@ -326,8 +391,13 @@ export async function saveStateToServer(opts) {
 }
 
 export async function smartSaveToServer() {
-    if (_saveInFlight) return;
+    if (_saveInFlight) {
+        // Keep later edits — do not drop a second HP tick while a save is mid-flight.
+        _saveQueuedAgain = true;
+        return;
+    }
     _saveInFlight = true;
+    _saveQueuedAgain = false;
     try {
         const camp = getActiveCampaign();
         if (!camp) return;
@@ -352,8 +422,9 @@ export async function smartSaveToServer() {
 
         setSyncStatus('Saving…', 'warn');
         const cid = camp.id;
+        let didWrite = false;
 
-        // Characters: DM writes all; player writes claimed seat (+ offer path for other open sheet)
+        // Characters: DM writes changed sheets; player writes claimed seat (+ offer for other tab)
         let charIds = Object.keys(camp.characters || {});
         if (isPlayerSeat) {
             charIds = charIds.filter(id => id === seat.characterId);
@@ -361,6 +432,9 @@ export async function smartSaveToServer() {
 
         for (const charId of charIds) {
             const revKey = 'character:' + cid + ':' + charId;
+            const payload = characterPayload(camp.characters[charId]);
+            if (!pieceChanged(revKey, payload)) continue;
+
             let baseRevision = state.revisions[revKey];
             if (typeof baseRevision !== 'number') {
                 if (isPlayerSeat) {
@@ -379,7 +453,7 @@ export async function smartSaveToServer() {
                     headers: sessionHeaders(),
                     body: JSON.stringify({
                         baseRevision,
-                        data: camp.characters[charId]
+                        data: payload
                     })
                 }
             );
@@ -401,7 +475,6 @@ export async function smartSaveToServer() {
                 setSyncStatus('Sent for approval', 'warn');
                 showOfferPendingToast(data.summary);
                 await loadState();
-                // revert local non-owned? loadState already applied server truth for offers
                 return;
             }
             if (!res.ok) {
@@ -418,6 +491,13 @@ export async function smartSaveToServer() {
             if (typeof data.revision === 'number') {
                 state.revisions[revKey] = data.revision;
             }
+            // Ack what we sent; if the user edited mid-flight, queue another save.
+            const liveAfter = characterPayload(camp.characters[charId]);
+            ackPiece(revKey, payload);
+            didWrite = true;
+            if (fingerprint(liveAfter) !== fingerprint(payload)) {
+                _saveQueuedAgain = true;
+            }
         }
 
         // Helper: player edited a different character tab → offer only (never full overwrite)
@@ -426,61 +506,63 @@ export async function smartSaveToServer() {
             camp.characters[state.activeCharacterId]) {
             const charId = state.activeCharacterId;
             const revKey = 'character:' + cid + ':' + charId;
-            const baseRevision = state.revisions[revKey];
-            if (typeof baseRevision === 'number') {
-                const res = await fetch(
-                    '/api/characters/' + encodeURIComponent(cid) + '/' + encodeURIComponent(charId),
-                    {
-                        method: 'PUT',
-                        headers: sessionHeaders(),
-                        body: JSON.stringify({
-                            baseRevision,
-                            data: camp.characters[charId]
-                        })
+            const payload = characterPayload(camp.characters[charId]);
+            if (pieceChanged(revKey, payload)) {
+                const baseRevision = state.revisions[revKey];
+                if (typeof baseRevision === 'number') {
+                    const res = await fetch(
+                        '/api/characters/' + encodeURIComponent(cid) + '/' + encodeURIComponent(charId),
+                        {
+                            method: 'PUT',
+                            headers: sessionHeaders(),
+                            body: JSON.stringify({
+                                baseRevision,
+                                data: payload
+                            })
+                        }
+                    );
+                    const data = await res.json().catch(() => ({}));
+                    if (res.status === 202) {
+                        setSyncStatus('Sent for approval', 'warn');
+                        showOfferPendingToast(data.summary);
+                        await loadState();
+                        renderAll();
+                        return;
                     }
-                );
-                const data = await res.json().catch(() => ({}));
-                if (res.status === 202) {
-                    setSyncStatus('Sent for approval', 'warn');
-                    showOfferPendingToast(data.summary);
-                    // Reload so helper's local sheet reverts to server truth until accepted
-                    await loadState();
-                    renderAll();
-                    return;
-                }
-                if (res.status === 409) {
-                    setSyncStatus('Conflict — reloading', 'err');
-                    await loadState();
-                    renderAll();
-                    return;
-                }
-                if (res.status === 423) {
-                    setSyncStatus('Locked by DM', 'warn');
-                    await loadState();
-                    renderAll();
-                    return;
-                }
-                if (res.ok && data.mode === 'noop') {
-                    setSyncStatus('Live', 'ok');
-                } else if (res.ok && typeof data.revision === 'number') {
-                    // Should not direct-apply for helpers after server fix; still reload if it did
-                    if (data.mode && String(data.mode).startsWith('direct')) {
-                        console.warn('Unexpected direct save on helper edit', data.mode);
+                    if (res.status === 409) {
+                        setSyncStatus('Conflict — reloading', 'err');
+                        await loadState();
+                        renderAll();
+                        return;
                     }
-                    state.revisions[revKey] = data.revision;
-                    await loadState();
-                    renderAll();
-                } else if (!res.ok) {
-                    setSyncStatus('Save failed', 'err');
+                    if (res.status === 423) {
+                        setSyncStatus('Locked by DM', 'warn');
+                        await loadState();
+                        renderAll();
+                        return;
+                    }
+                    if (res.ok && data.mode === 'noop') {
+                        ackPiece(revKey, payload);
+                    } else if (res.ok && typeof data.revision === 'number') {
+                        if (data.mode && String(data.mode).startsWith('direct')) {
+                            console.warn('Unexpected direct save on helper edit', data.mode);
+                        }
+                        state.revisions[revKey] = data.revision;
+                        await loadState();
+                        renderAll();
+                    } else if (!res.ok) {
+                        setSyncStatus('Save failed', 'err');
+                        await loadState();
+                        renderAll();
+                        return;
+                    }
+                    didWrite = true;
+                } else {
+                    setSyncStatus('Syncing…', 'warn');
                     await loadState();
                     renderAll();
                     return;
                 }
-            } else {
-                setSyncStatus('Syncing…', 'warn');
-                await loadState();
-                renderAll();
-                return;
             }
         }
 
@@ -488,155 +570,151 @@ export async function smartSaveToServer() {
         // Map
         {
             const revKey = 'map:' + cid;
-            const baseRevision = state.revisions[revKey];
-            if (typeof baseRevision === 'number') {
-                const res = await fetch('/api/map/' + encodeURIComponent(cid), {
-                    method: 'PUT',
-                    headers: sessionHeaders(),
-                    body: JSON.stringify({
-                        baseRevision,
-                        data: {
-                            mapMarkers: camp.mapMarkers || [],
-                            partyPosition: camp.partyPosition
+            const payload = mapPayload(camp);
+            if (pieceChanged(revKey, payload)) {
+                const baseRevision = state.revisions[revKey];
+                if (typeof baseRevision === 'number') {
+                    const res = await fetch('/api/map/' + encodeURIComponent(cid), {
+                        method: 'PUT',
+                        headers: sessionHeaders(),
+                        body: JSON.stringify({ baseRevision, data: payload })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (res.status === 409) {
+                        setSyncStatus('Map conflict — reloading', 'err');
+                        await loadState();
+                        renderAll();
+                        return;
+                    }
+                    if (res.ok && typeof data.revision === 'number') {
+                        state.revisions[revKey] = data.revision;
+                        const liveAfter = mapPayload(camp);
+                        ackPiece(revKey, payload);
+                        didWrite = true;
+                        if (fingerprint(liveAfter) !== fingerprint(payload)) _saveQueuedAgain = true;
+                    } else if (!res.ok) {
+                        if (isPlayerSeat) {
+                            setSyncStatus('Save failed', 'err');
+                            return;
                         }
-                    })
-                });
-                const data = await res.json().catch(() => ({}));
-                if (res.status === 409) {
-                    setSyncStatus('Map conflict — reloading', 'err');
-                    await loadState();
-                    renderAll();
-                    return;
-                }
-                if (res.ok && typeof data.revision === 'number') {
-                    state.revisions[revKey] = data.revision;
-                } else if (!res.ok) {
+                        await saveStateToServer();
+                        return;
+                    }
+                } else {
                     if (isPlayerSeat) {
-                        setSyncStatus('Save failed', 'err');
+                        await loadState();
+                        renderAll();
+                        setSyncStatus('Live', 'ok');
                         return;
                     }
                     await saveStateToServer();
                     return;
                 }
-            } else {
-                // Revision for this document not loaded yet — save the map edit
-                // via a fallback instead of silently dropping it (it would
-                // otherwise never reach the server and get reverted on next poll).
-                if (isPlayerSeat) {
-                    await loadState();
-                    renderAll();
-                    setSyncStatus('Live', 'ok');
-                    return;
-                }
-                await saveStateToServer();
-                return;
             }
         }
 
         // Meta (name, mapImage, logs)
         {
             const revKey = 'meta:' + cid;
-            const baseRevision = state.revisions[revKey];
-            if (typeof baseRevision === 'number') {
-                const res = await fetch('/api/meta/' + encodeURIComponent(cid), {
-                    method: 'PUT',
-                    headers: sessionHeaders(),
-                    body: JSON.stringify({
-                        baseRevision,
-                        data: {
-                            id: camp.id,
-                            name: camp.name,
-                            mapImage: camp.mapImage,
-                            sessionLogs: camp.sessionLogs || []
+            const payload = metaPayload(camp);
+            if (pieceChanged(revKey, payload)) {
+                const baseRevision = state.revisions[revKey];
+                if (typeof baseRevision === 'number') {
+                    const res = await fetch('/api/meta/' + encodeURIComponent(cid), {
+                        method: 'PUT',
+                        headers: sessionHeaders(),
+                        body: JSON.stringify({ baseRevision, data: payload })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (res.status === 409) {
+                        setSyncStatus('Meta conflict — reloading', 'err');
+                        await loadState();
+                        renderAll();
+                        return;
+                    }
+                    if (res.ok && typeof data.revision === 'number') {
+                        state.revisions[revKey] = data.revision;
+                        const liveAfter = metaPayload(camp);
+                        ackPiece(revKey, payload);
+                        didWrite = true;
+                        if (fingerprint(liveAfter) !== fingerprint(payload)) _saveQueuedAgain = true;
+                    } else if (!res.ok) {
+                        if (isPlayerSeat) {
+                            setSyncStatus('Save failed', 'err');
+                            return;
                         }
-                    })
-                });
-                const data = await res.json().catch(() => ({}));
-                if (res.status === 409) {
-                    setSyncStatus('Meta conflict — reloading', 'err');
-                    await loadState();
-                    renderAll();
-                    return;
-                }
-                if (res.ok && typeof data.revision === 'number') {
-                    state.revisions[revKey] = data.revision;
-                } else if (!res.ok) {
+                        await saveStateToServer();
+                        return;
+                    }
+                } else {
                     if (isPlayerSeat) {
-                        setSyncStatus('Save failed', 'err');
+                        await loadState();
+                        renderAll();
+                        setSyncStatus('Live', 'ok');
                         return;
                     }
                     await saveStateToServer();
                     return;
                 }
-            } else {
-                // Revision for this document not loaded yet — save the meta edit
-                // via a fallback instead of silently dropping it.
-                if (isPlayerSeat) {
-                    await loadState();
-                    renderAll();
-                    setSyncStatus('Live', 'ok');
-                    return;
-                }
-                await saveStateToServer();
-                return;
             }
         }
 
         // Combat
         {
             const revKey = 'combat:' + cid;
-            const baseRevision = state.revisions[revKey];
-            if (typeof baseRevision === 'number') {
-                const res = await fetch('/api/combat/' + encodeURIComponent(cid), {
-                    method: 'PUT',
-                    headers: sessionHeaders(),
-                    body: JSON.stringify({
-                        baseRevision,
-                        data: {
-                            combatants: state.combatants,
-                            activeCombatantIndex: state.activeCombatantIndex,
-                            combatRound: state.combatRound,
-                            rollHistory: state.rollHistory
+            const payload = combatPayload();
+            if (pieceChanged(revKey, payload)) {
+                const baseRevision = state.revisions[revKey];
+                if (typeof baseRevision === 'number') {
+                    const res = await fetch('/api/combat/' + encodeURIComponent(cid), {
+                        method: 'PUT',
+                        headers: sessionHeaders(),
+                        body: JSON.stringify({ baseRevision, data: payload })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (res.status === 409) {
+                        setSyncStatus('Combat conflict — reloading', 'err');
+                        await loadState();
+                        renderAll();
+                        return;
+                    }
+                    if (res.ok && typeof data.revision === 'number') {
+                        state.revisions[revKey] = data.revision;
+                        const liveAfter = combatPayload();
+                        ackPiece(revKey, payload);
+                        didWrite = true;
+                        if (fingerprint(liveAfter) !== fingerprint(payload)) _saveQueuedAgain = true;
+                    } else if (!res.ok) {
+                        if (isPlayerSeat) {
+                            setSyncStatus('Save failed', 'err');
+                            return;
                         }
-                    })
-                });
-                const data = await res.json().catch(() => ({}));
-                if (res.status === 409) {
-                    setSyncStatus('Combat conflict — reloading', 'err');
-                    await loadState();
-                    renderAll();
-                    return;
-                }
-                if (res.ok && typeof data.revision === 'number') {
-                    state.revisions[revKey] = data.revision;
-                } else if (!res.ok) {
+                        await saveStateToServer();
+                        return;
+                    }
+                } else {
                     if (isPlayerSeat) {
-                        setSyncStatus('Save failed', 'err');
+                        await loadState();
+                        renderAll();
+                        setSyncStatus('Live', 'ok');
                         return;
                     }
                     await saveStateToServer();
                     return;
                 }
-            } else {
-                // Revision for this document not loaded yet — save the combat edit
-                // via a fallback instead of silently dropping it.
-                if (isPlayerSeat) {
-                    await loadState();
-                    renderAll();
-                    setSyncStatus('Live', 'ok');
-                    return;
-                }
-                await saveStateToServer();
-                return;
             }
         }
 
-        setSyncStatus('Saved', 'ok');
+        setSyncStatus(didWrite ? 'Saved' : 'Live', 'ok');
     } catch (e) {
         console.error(e);
         setSyncStatus('Offline', 'err');
     } finally {
         _saveInFlight = false;
+        if (_saveQueuedAgain) {
+            _saveQueuedAgain = false;
+            queueSmartSave();
+        }
     }
 }
 

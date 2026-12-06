@@ -332,11 +332,15 @@ export async function saveCombatNow() {
         };
 
         let { res, data } = await attempt(baseRevision);
-        if (res.status === 409 && typeof data.currentRevision === 'number') {
-            // Retry once with server revision but OUR combat payload
-            ({ res, data } = await attempt(data.currentRevision));
+        if (res.status === 409) {
+            // Do not retry with a stale local tracker against a newer server revision —
+            // that can undo someone else's turn/HP change. Reload and ask the user to retry.
+            setSyncStatus('Combat conflict — reloading', 'err');
+            await loadState();
+            markCombatLocalEdit(3000);
+            return false;
         }
-        if (res.status === 404 || (res.status === 409 && baseRevision === 0)) {
+        if (res.status === 404) {
             // No combat doc yet — full save path
             await saveStateToServer();
             markCombatLocalEdit(3000);

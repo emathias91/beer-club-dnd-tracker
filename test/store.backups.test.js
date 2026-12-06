@@ -40,9 +40,11 @@ describe('createBackupSnapshot / listBackups', () => {
         });
     });
 
-    test('listBackups returns newest first', () => {
-        store.runWithDataRoot(dir, () => {
+    test('listBackups returns newest first', async () => {
+        await store.runWithDataRoot(dir, async () => {
             const first = store.createBackupSnapshot({ force: true, reason: 'manual' });
+            // Ensure a distinct timestamp so newest-first sort is deterministic
+            await new Promise(r => setTimeout(r, 5));
             const second = store.createBackupSnapshot({ force: true, reason: 'manual' });
             const backups = store.listBackups();
             assert.ok(backups.length >= 2);
@@ -84,11 +86,13 @@ describe('restoreBackup', () => {
         });
     });
 
-    test('takes a safety snapshot of current state before restoring', () => {
-        store.runWithDataRoot(dir, () => {
+    test('takes a safety snapshot of current state before restoring', async () => {
+        await store.runWithDataRoot(dir, async () => {
             const snapshot = store.createBackupSnapshot({ force: true, reason: 'manual' });
             const before = store.listBackups().length;
 
+            // Avoid same-second filename/sort ties with the forced manual snapshot
+            await new Promise((r) => setTimeout(r, 5));
             store.restoreBackup(snapshot.fileName);
 
             const after = store.listBackups();

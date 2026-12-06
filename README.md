@@ -110,6 +110,12 @@ A small placeholder SVG ships at `/maps/placeholder-map.svg` for smoke tests.
 - Campaign board + games live in the bind-mounted host folder **`./data-local`** → container `/app/data` (see `docker-compose.yml`). A named volume `dnd-data` is an optional portable alternative (commented in compose).
 - Survives rebuilds; wipe with `docker compose down -v` (destroys saves).
 
+### Feedback + host site-ops (playtest)
+- Players get a **Feedback** bubble (bottom-right) on every screen — short notes for the host.
+- Host console is a **hidden URL** (not linked in the app). Copy `config/site.example.json` → `config/site.json`, change `adminPhrase` (and ideally `adminPath`), then restart.
+- **Docker note:** `config/site.json` is *not* copied into the image (on purpose). Compose bind-mounts `./config/site.json` into the container. You can also put the same JSON at `./data-local/site-config.json`. Env: `SITE_ADMIN_PHRASE` / `SITE_ADMIN_PATH`.
+- Open `http://localhost:8080/<adminPath>` (default path `site-ops`). No in-app link.
+
 ### Native Node (any OS, no Docker)
 ```bash
 # Linux / macOS
