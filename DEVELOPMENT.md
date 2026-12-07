@@ -230,6 +230,10 @@ Also: `lib/site-config.js`, `lib/feedback.js`, `lib/site-admin.js`; `config/site
 
 Newest first. Record shared, meaningful changes (behavior, repo process, fixes). Skip pure personal env details.
 
+### 2026-12-06 / CONFIG.md host guide
+
+- Added tracked **`CONFIG.md`**: from-scratch Docker/native install, folders (`maps`, `data-local`), `.env` / `HOST_PORT`, site-ops config load order, env table, switching which clone Docker runs. README “Run anywhere” points here so the landing page stays short.
+
 ### 2026-12-06 / Playtest feedback + hidden site admin (F11 basics)
 
 - Corner **Feedback** bubble on the main app (all screens) and site-ops page; `POST /api/feedback` sanitizes (whitespace, tags, SQL-ish tokens), length-caps, rate-limits per IP hash; stores under `DATA_DIR/feedback.json`.

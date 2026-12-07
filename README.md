@@ -14,6 +14,7 @@ multiple campaigns, including homebrew.
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Run anywhere (Docker — recommended)](#run-anywhere-docker--recommended)
+- **[CONFIG.md](CONFIG.md) — host setup knobs** (port, folders, site-ops, env, switching clones)
 - [File map](#file-map)
 - [Installing on ZimaOS](#installing-on-zimaos)
 - [Everyday use](#everyday-use)
@@ -84,56 +85,21 @@ the Node standard library.
 
 Same container image on **Linux, Windows, and macOS** (Docker Desktop or Engine).
 
-### Requirements
-- Docker + Docker Compose v2
-- Git
+**Full install checklist** (folders, port, site-ops phrase, env vars, switching clones): see **[CONFIG.md](CONFIG.md)**.
 
-### Start
+### Short start
 ```bash
 git clone https://github.com/emathias91/beer-club-dnd-tracker.git
 cd beer-club-dnd-tracker
-mkdir -p maps
+mkdir -p maps data-local
+cp config/site.example.json config/site.json   # then set adminPhrase
+# optional: echo 'HOST_PORT=8082' > .env
 docker compose up -d --build
 ```
 
-Open **http://localhost:8080** (or set `HOST_PORT=8082` in the environment).
+Open **http://localhost:8080** (or your `HOST_PORT`). Site-ops: **`/site-ops`** by default (hidden URL — configure in `config/site.json`).
 
-### Maps (Option B + C)
-Copyrighted maps are **not** in git.
-
-1. **Drop files** into `./maps/` (e.g. `phandelver-map-exterior-player.webp`), **or**
-2. In the app, open **Campaign Map** → **Browse for map…** (uploads into durable data volume under `DATA_DIR/maps/`).
-
-A small placeholder SVG ships at `/maps/placeholder-map.svg` for smoke tests.
-
-### Data
-- Campaign board + games live in the bind-mounted host folder **`./data-local`** → container `/app/data` (see `docker-compose.yml`). A named volume `dnd-data` is an optional portable alternative (commented in compose).
-- Survives rebuilds; wipe with `docker compose down -v` (destroys saves).
-
-### Feedback + host site-ops (playtest)
-- Players get a **Feedback** bubble (bottom-right) on every screen — short notes for the host.
-- Host console is a **hidden URL** (not linked in the app). Copy `config/site.example.json` → `config/site.json`, change `adminPhrase` (and ideally `adminPath`), then restart.
-- **Docker note:** `config/site.json` is *not* copied into the image (on purpose). Compose bind-mounts `./config/site.json` into the container. You can also put the same JSON at `./data-local/site-config.json`. Env: `SITE_ADMIN_PHRASE` / `SITE_ADMIN_PATH`.
-- Open `http://localhost:8080/<adminPath>` (default path `site-ops`). No in-app link.
-
-### Native Node (any OS, no Docker)
-```bash
-# Linux / macOS
-export DATA_DIR="$(pwd)/data-local"
-export PORT=8080
-node server.js
-
-# Windows PowerShell
-$env:DATA_DIR = "$PWD\data-local"
-$env:PORT = "8080"
-node server.js
-```
-Put map files in `./maps/` or `data-local/maps/`, or upload in-app.
-
-### Health check
-```bash
-curl -s http://127.0.0.1:8080/api/health
-```
+Maps are not in git — drop files in `./maps/` or upload in-app. Campaign data lives in **`./data-local`**. Health: `curl -s http://127.0.0.1:8080/api/health`.
 
 ---
 
@@ -148,6 +114,8 @@ curl -s http://127.0.0.1:8080/api/health
 | `server.js` | Static file server + state API + DM notes API |
 | `Dockerfile` | Container image (Node 20 Alpine) |
 | `docker-compose.yml` | Container definition, port mapping, volumes |
+| `CONFIG.md` | Host setup & configuration (port, folders, site-ops, env) |
+| `config/site.example.json` | Template for site-ops phrase/path (copy → `site.json`) |
 | `package.json` | Project metadata; `npm start` runs the server |
 | `repair-state.js` | One-off utility that repaired corrupted character stats |
 | `data/campaign_state.json` | **The live campaign.** Created at runtime |
